@@ -1,10 +1,10 @@
-# Spirometry QC — ATS/ERS 2019
+# Spirometry QC - ATS/ERS 2019
 
 Dash web app kiểm tra chất lượng phép đo hô hấp ký theo tiêu chuẩn ATS/ERS 2019.
 
 ## Cài đặt & chạy
 
-```bash
+```bas
 python -m pip install dash plotly pandas numpy
 python app_dash.py
 ```
