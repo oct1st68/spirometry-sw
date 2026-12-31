@@ -8,7 +8,8 @@ from spirometry_qc.gli import compare_phase, compare_report
 
 from .components import (
     build_checklist_counter, build_checks_panel, build_error_list, build_filter_bar,
-    build_grade_card, build_hero, build_lang_switch, build_metrics_row, build_metrics_table,
+    build_grade_card, build_hero, build_hero_kpis, build_lang_switch, build_metrics_row,
+    build_metrics_table,
     build_mobile_nav_tabs, build_nav_tabs, build_patient_list, build_reviewed_count,
     build_sticky_status, build_trial_options,
 )
@@ -102,6 +103,9 @@ def handle_nav_click(_desktop, _mobile, _jump):
     Output("trials-subtitle", "children"),
     Output("patients-title", "children"),
     Output("patients-subtitle", "children"),
+    Output("patient-search", "placeholder"),
+    Output("patient-search-label", "children"),
+    Output("kbd-hints", "children"),
     Input("lang-store", "data"),
     Input("active-tab", "data"),
 )
@@ -138,6 +142,13 @@ def sync_chrome_labels(lang, active_tab):
         tr("trials_subtitle", lang),
         tr("patients_title", lang),
         tr("patients_subtitle", lang),
+        tr("patient_search_placeholder", lang),
+        tr("patient_search_aria", lang),
+        [
+            html.Span(tr("kbd_hint_nav", lang), className="kbd-chip"),
+            html.Span(tr("kbd_hint_search", lang), className="kbd-chip"),
+            html.Span(tr("kbd_hint_gli", lang), className="kbd-chip"),
+        ],
     )
 
 
@@ -501,6 +512,7 @@ def sync_gli_ref_controls(ref_visible, ref_phase, pidx, store, trial_value, lang
     Output("svc-card", "className"),
     Output("svc-empty", "children"),
     Output("svc-legend", "children"),
+    Output("batch-kpis", "children"),
     Input("selected-patient", "data"),
     Input("trial-dd", "value"),
     Input("active-error", "data"),
@@ -544,6 +556,7 @@ def render(
             "chart-tile is-empty",
             tr("svc_no_data", lang),
             None,
+            build_hero_kpis(store, status_filter, lang),
         )
     review_key = f"{report.get('_review_batch', '')}:{pidx}"
     eth = _ethnicity_for(ethnicity, review_key)
@@ -571,6 +584,7 @@ def render(
             "chart-tile is-empty",
             tr("svc_no_data", lang),
             None,
+            build_hero_kpis(store, status_filter, lang),
         )
     vis = visible_indices(report, trial_value)
     focused = focused_trial_index(active_key, selected_trial)
@@ -583,13 +597,13 @@ def render(
             report, chart, vis, active_key, offset_step, selected_trial=selected_trial,
             lang=lang, gli=gli, ref_visible=show_ref, ref_phase=ref_phase,
         )
-        .update_layout(meta={"reviewKey": review_key})
+        .update_layout(meta={"reviewKey": review_key}, showlegend=False)
         for chart in ("flow-volume", "volume-time")
     ]
     svc_present = has_svc_data(report)
     svc_fig = build_svc_figure(
         report, offset_step, lang=lang, gli=gli, ref_visible=show_ref, ref_phase=ref_phase,
-    ).update_layout(meta={"reviewKey": review_key})
+    ).update_layout(meta={"reviewKey": review_key}, showlegend=False)
     return (
         *figures,
         build_sticky_status(report, trial_value, active_key, selected_trial, lang),
@@ -609,6 +623,7 @@ def render(
         "chart-tile" if svc_present else "chart-tile is-empty",
         tr("svc_no_data", lang),
         build_plot_legend(svc_fig, "svc-graph") if svc_present else None,
+        build_hero_kpis(store, status_filter, lang),
     )
 
 

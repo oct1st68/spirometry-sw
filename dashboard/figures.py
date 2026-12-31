@@ -5,50 +5,51 @@ import plotly.graph_objects as go
 from .i18n import issue_text, reason_text, tr
 from .selection import err_key, focused_trial_index
 from .theme import (
-    FONT_MONO, FONT_UI, GRID_COLOR, SEVERITY_COLOR, SLATE_200, SLATE_400, SLATE_500, SLATE_600,
-    SLATE_700, TRIAL_COLORS,
+    DIMMED_OPACITY, FONT_MONO, FONT_UI, GLI_REF_COLOR, GLI_REF_FILL, GRID_COLOR, MARKER_FRACTIONS,
+    POST_MARKER_SYMBOLS, POST_TRIAL_COLORS, PRE_MARKER_SYMBOLS, PRE_TRIAL_COLORS,
+    SEVERITY_COLOR, SLATE_300, SLATE_500, SLATE_600, SLATE_700,
 )
 
 
 def _grid_layout(fig, chart, xr, yr, lang="vi"):
     if chart == "flow-volume":
-        x_major, x_minor, y_major, y_minor = 2, 1, 4, 2
+        x_major, y_major = 2, 4
         x_lab = tr("axis_volume", lang)
         y_lab = tr("axis_flow", lang)
     else:
-        x_major, x_minor, y_major, y_minor = 1, 0.5, 1, 0.5
+        x_major, y_major = 1, 1
         x_lab = tr("axis_time", lang)
         y_lab = tr("axis_volume", lang)
 
     fig.update_xaxes(
         range=xr, gridcolor=GRID_COLOR, gridwidth=1, dtick=x_major,
-        zeroline=True, zerolinecolor=SLATE_400, zerolinewidth=1,
+        zeroline=True, zerolinecolor=SLATE_300, zerolinewidth=1,
         showline=False, ticks="outside", tickfont=dict(size=10, color=SLATE_600, family=FONT_MONO),
-        title=dict(text=x_lab, standoff=8, font=dict(size=11, color=SLATE_500, family=FONT_UI)),
-        automargin=True,
-        minor=dict(dtick=x_minor, gridcolor=SLATE_200, gridwidth=0.5),
+        title=dict(text=x_lab, standoff=8, font=dict(size=11, color=SLATE_600, family=FONT_UI)),
+        automargin=True, minor=dict(showgrid=False),
     )
     fig.update_yaxes(
         range=yr, gridcolor=GRID_COLOR, gridwidth=1, dtick=y_major,
-        zeroline=True, zerolinecolor=SLATE_400, zerolinewidth=1,
+        zeroline=True, zerolinecolor=SLATE_300, zerolinewidth=1,
         showline=False, ticks="outside", tickfont=dict(size=10, color=SLATE_600, family=FONT_MONO),
-        minor=dict(dtick=y_minor, gridcolor=SLATE_200, gridwidth=0.5),
+        minor=dict(showgrid=False),
     )
     if chart == "flow-volume":
         fig.update_xaxes(constrain="domain")
         fig.update_yaxes(scaleanchor="x", scaleratio=0.5, constrain="domain")
     fig.add_annotation(
-        text=y_lab, xref="paper", yref="paper", x=0.01, y=1.01,
-        showarrow=False, font=dict(size=10, color=SLATE_500, family=FONT_UI),
+        text=y_lab, xref="paper", yref="paper", x=0, y=1.0, yshift=3,
+        showarrow=False, font=dict(size=10, color=SLATE_600, family=FONT_UI),
         xanchor="left", yanchor="bottom",
     )
     fig.update_layout(
-        plot_bgcolor="#f6f6f5", paper_bgcolor="#f6f6f5",
-        margin=dict(l=40, r=10, t=34, b=42), autosize=True, height=None,
+        plot_bgcolor="#ffffff", paper_bgcolor="#ffffff",
+        margin=dict(l=46, r=16, t=22, b=52), autosize=True, height=None,
         legend=dict(
-            orientation="h", yanchor="bottom", y=1.08, xanchor="right", x=1,
-            font=dict(size=9.5, color=SLATE_600, family=FONT_UI),
+            orientation="h", yanchor="bottom", y=1.08, xanchor="left", x=0,
+            font=dict(size=10, color=SLATE_700, family=FONT_UI),
             bgcolor="rgba(0,0,0,0)",
+            tracegroupgap=6,
         ),
         title=None, font=dict(family=FONT_UI, color=SLATE_700),
     )
@@ -113,30 +114,30 @@ def _add_vertical_ref_bracket(
     disp_pred = y_pred if raw_pred is None else raw_pred
     fig.add_shape(
         type="rect", x0=x_pos - half_w, x1=x_pos + half_w, y0=y_lo, y1=y_hi,
-        fillcolor="rgba(52, 57, 67, 0.16)", line=dict(width=0), layer="below",
+        fillcolor=GLI_REF_FILL, line=dict(width=0), layer="below",
     )
     fig.add_shape(
         type="line", x0=x_pos, x1=x_pos, y0=y_lo, y1=y_hi,
-        line=dict(color="#343943", width=1.6), layer="above",
+        line=dict(color=GLI_REF_COLOR, width=1.6), layer="above",
     )
     fig.add_shape(
         type="line", x0=x_pos - half_w, x1=x_pos + half_w, y0=y_lln, y1=y_lln,
-        line=dict(color="#343943", width=1.6), layer="above",
+        line=dict(color=GLI_REF_COLOR, width=1.6), layer="above",
     )
     fig.add_shape(
         type="line", x0=x_pos - half_w, x1=x_pos + half_w, y0=y_pred, y1=y_pred,
-        line=dict(color="#343943", width=1.6), layer="above",
+        line=dict(color=GLI_REF_COLOR, width=1.6), layer="above",
     )
     xanchor, xshift = ("left", 4) if label_right else ("right", -4)
     annotations.append(dict(
         x=x_pos, y=y_top, text=label_pred,
         showarrow=False, xanchor=xanchor, yanchor="bottom", xshift=xshift, yshift=2,
-        font=dict(size=11.5, color="#1f2428", family=FONT_MONO), **halo,
+        font=dict(size=11.5, color=GLI_REF_COLOR, family=FONT_MONO), **halo,
     ))
     annotations.append(dict(
         x=x_pos, y=y_bot, text=label_lln,
         showarrow=False, xanchor=xanchor, yanchor="top", xshift=xshift, yshift=-3,
-        font=dict(size=11.5, color="#1f2428", family=FONT_MONO), **halo,
+        font=dict(size=11.5, color=GLI_REF_COLOR, family=FONT_MONO), **halo,
     ))
     fig.add_trace(go.Scatter(
         x=[x_pos], y=[(y_lo + y_hi) / 2], mode="markers", showlegend=False,
@@ -195,34 +196,34 @@ def _gli_reference_band(fig, report, chart, vis, offset_step, gli, ref_phase, al
         all_x.extend([x_lo, x_hi])
         fig.add_shape(
             type="rect", x0=x_lo, x1=x_hi, y0=band_low, y1=band_high,
-            fillcolor="rgba(52, 57, 67, 0.16)", line=dict(width=0), layer="below",
+            fillcolor=GLI_REF_FILL, line=dict(width=0), layer="below",
         )
         fig.add_shape(
             type="line", x0=x_lo, x1=x_hi, y0=band_mid, y1=band_mid,
-            line=dict(color="#343943", width=1.6), layer="above",
+            line=dict(color=GLI_REF_COLOR, width=1.6), layer="above",
         )
         fig.add_shape(
             type="line", x0=lln, x1=lln, y0=band_low, y1=band_high if has_insp else 0,
-            line=dict(color="#343943", width=1.6), layer="above",
+            line=dict(color=GLI_REF_COLOR, width=1.6), layer="above",
         )
         fig.add_shape(
             type="line", x0=pred, x1=pred, y0=band_low, y1=band_high if has_insp else 0,
-            line=dict(color="#343943", width=1.6), layer="above",
+            line=dict(color=GLI_REF_COLOR, width=1.6), layer="above",
         )
-        halo = dict(bgcolor="rgba(246, 246, 245, 0.9)", borderpad=1.5)
+        halo = dict(bgcolor="rgba(255, 255, 255, 0.92)", borderpad=1.5)
         annotations.append(dict(
-            x=lln, y=band_low, text=tr("gli_ref_lln_short", lang),
+            x=x_lo, y=band_low, text=tr("gli_ref_lln_short", lang),
             showarrow=False, xanchor="right", yanchor="top", xshift=-4, yshift=-3,
-            font=dict(size=11.5, color="#1f2428", family=FONT_MONO), **halo,
+            font=dict(size=11.5, color=GLI_REF_COLOR, family=FONT_MONO), **halo,
         ))
         annotations.append(dict(
-            x=pred, y=band_low, text=tr("gli_ref_pred_short", lang),
-            showarrow=False, xanchor="right", yanchor="top", xshift=-4, yshift=-3,
-            font=dict(size=11.5, color="#1f2428", family=FONT_MONO), **halo,
+            x=x_hi, y=band_low, text=tr("gli_ref_pred_short", lang),
+            showarrow=False, xanchor="left", yanchor="top", xshift=4, yshift=-3,
+            font=dict(size=11.5, color=GLI_REF_COLOR, family=FONT_MONO), **halo,
         ))
         annotations.append(dict(
             x=(x_lo + x_hi) / 2, y=band_low, text="FVC",
-            showarrow=False, xanchor="center", yanchor="top", yshift=-21,
+            showarrow=False, xanchor="center", yanchor="top", yshift=-18,
             font=dict(size=11, color=SLATE_600, family=FONT_UI), **halo,
         ))
         fig.add_trace(go.Scatter(
@@ -250,7 +251,7 @@ def _gli_reference_band(fig, report, chart, vis, offset_step, gli, ref_phase, al
     t0 = anchor["metrics"]["t0"]
     v0 = anchor["volume_time"][0]["volume"]
     anchor_off = vis.index(anchor["trial_index"]) * offset_step
-    halo = dict(bgcolor="rgba(246, 246, 245, 0.9)", borderpad=1.5)
+    halo = dict(bgcolor="rgba(255, 255, 255, 0.92)", borderpad=1.5)
     max_curve_x = max(all_x) if all_x else t0 + 6
     x_fev1 = t0 + 1 + anchor_off
 
@@ -269,7 +270,7 @@ def _gli_reference_band(fig, report, chart, vis, offset_step, gli, ref_phase, al
         if local_max is not None and top_label_y - y_hi > 0.05:
             fig.add_shape(
                 type="line", x0=x_fev1, x1=x_fev1, y0=y_hi, y1=top_label_y,
-                line=dict(color="#5a6270", width=1, dash="dot"), layer="below",
+                line=dict(color=GLI_REF_COLOR, width=1, dash="dot"), layer="below",
             )
         bot_anchor_y = y_lo
         if local_min is not None and local_min < y_lo + 0.28:
@@ -277,7 +278,7 @@ def _gli_reference_band(fig, report, chart, vis, offset_step, gli, ref_phase, al
             if y_lo - bot_anchor_y > 0.05:
                 fig.add_shape(
                     type="line", x0=x_fev1, x1=x_fev1, y0=bot_anchor_y, y1=y_lo,
-                    line=dict(color="#5a6270", width=1, dash="dot"), layer="below",
+                    line=dict(color=GLI_REF_COLOR, width=1, dash="dot"), layer="below",
                 )
         all_y.append(max(top_label_y + 0.25, all_curve_max))
         _add_vertical_ref_bracket(
@@ -308,6 +309,41 @@ def _gli_reference_band(fig, report, chart, vis, offset_step, gli, ref_phase, al
     return annotations
 
 
+def _trial_style(phase_key, phase_slot):
+    if phase_key == "post":
+        color = POST_TRIAL_COLORS[phase_slot % len(POST_TRIAL_COLORS)]
+        symbol = POST_MARKER_SYMBOLS[phase_slot % len(POST_MARKER_SYMBOLS)]
+    else:
+        color = PRE_TRIAL_COLORS[phase_slot % len(PRE_TRIAL_COLORS)]
+        symbol = PRE_MARKER_SYMBOLS[phase_slot % len(PRE_MARKER_SYMBOLS)]
+    fracs = MARKER_FRACTIONS[phase_slot % len(MARKER_FRACTIONS)]
+    return color, symbol, fracs
+
+
+def _phase_slot_map(trials):
+    counts = {"pre": 0, "post": 0}
+    mapping = {}
+    for t in trials:
+        phase_key = "post" if t.get("phase") == "post" else "pre"
+        mapping[t["trial_index"]] = (phase_key, counts[phase_key])
+        counts[phase_key] += 1
+    return mapping
+
+
+def _sparse_marker_points(xs, ys, fracs):
+    n = len(xs)
+    if n == 0:
+        return [], []
+    if n <= len(fracs):
+        return [xs[0], xs[-1]] if n > 1 else [xs[0]], [ys[0], ys[-1]] if n > 1 else [ys[0]]
+    idxs = []
+    for f in fracs:
+        idx = min(n - 1, max(0, int(round(f * (n - 1)))))
+        if idx not in idxs:
+            idxs.append(idx)
+    return [xs[i] for i in idxs], [ys[i] for i in idxs]
+
+
 def build_figure(
     report, chart, vis, active_key, offset_step, selected_trial=None, lang="vi", gli=None,
     ref_visible=True, ref_phase=None,
@@ -321,13 +357,16 @@ def build_figure(
     if focused is not None and focused not in vis:
         focused = None
     all_x, all_y = [], []
+    marker_overlays = []
+    slot_map = _phase_slot_map(report["trials"])
     x_unit, y_unit = ("L", "L/s") if chart == "flow-volume" else ("s", "L")
     for t in report["trials"]:
         if t["trial_index"] not in vis:
             continue
         try:
             off = vis.index(t["trial_index"]) * offset_step
-            color = TRIAL_COLORS[t["trial_index"] % len(TRIAL_COLORS)]
+            phase_key, slot = slot_map[t["trial_index"]]
+            color, symbol, fracs = _trial_style(phase_key, slot)
             if chart == "flow-volume":
                 pts = [p for p in t.get("flow_volume", [])
                        if p.get("volume") is not None and p.get("flow") is not None]
@@ -345,16 +384,24 @@ def build_figure(
             all_y += ys
             is_focused = focused is not None and t["trial_index"] == focused
             is_dimmed = focused is not None and not is_focused
-            line_width = 2.8 if is_focused else (1.2 if is_dimmed else 1.9)
-            trace_opacity = 0.18 if is_dimmed else 1.0
+            line_width = 3.6 if is_focused else (1.1 if is_dimmed else 2.2)
+            trace_opacity = DIMMED_OPACITY if is_dimmed else 1.0
+            line_dash = "dash" if phase_key == "post" else "solid"
+            marker_size = 8.5 if is_focused else (5.0 if is_dimmed else 6.5)
             fig.add_trace(go.Scatter(
                 x=xs, y=ys, customdata=raw_x, mode="lines", name=t["display_name"],
+                legendgroup=t["display_name"],
                 opacity=trace_opacity,
-                line=dict(color=color, width=line_width),
+                line=dict(color=color, width=line_width, dash=line_dash),
                 hovertemplate=(
                     f"<b>{t['display_name']}</b><br>"
                     f"%{{customdata:.3f}} {x_unit}, %{{y:.3f}} {y_unit}<extra></extra>"
                 ),
+            ))
+            mx, my = _sparse_marker_points(xs, ys, fracs)
+            marker_overlays.append(dict(
+                x=mx, y=my, name=t["display_name"], opacity=trace_opacity,
+                symbol=symbol, size=marker_size, color=color,
             ))
         except Exception:
             continue
@@ -408,6 +455,16 @@ def build_figure(
             except Exception:
                 continue
 
+    for overlay in marker_overlays:
+        fig.add_trace(go.Scatter(
+            x=overlay["x"], y=overlay["y"], mode="markers", name=overlay["name"],
+            legendgroup=overlay["name"], showlegend=False,
+            opacity=overlay["opacity"],
+            marker=dict(symbol=overlay["symbol"], size=overlay["size"],
+                        color=overlay["color"], line=dict(width=1, color="white")),
+            hoverinfo="skip",
+        ))
+
     curve_y = list(all_y)
     active_phase = resolve_ref_phase(report, vis, gli, ref_phase) if ref_visible else None
     ref_annotations = []
@@ -429,9 +486,14 @@ def build_figure(
     if chart == "flow-volume":
         ypk = max([5] + [abs(v) for v in curve_y]) if curve_y else 6
         bound = 4 * (int(ypk / 4) + 1)
-        yr = [min(-bound, min(all_y)) if all_y else -bound, bound]
+        has_insp = any(v < -0.1 for v in curve_y)
+        if has_insp:
+            yr = [min(-bound, min(all_y)) if all_y else -bound, bound]
+        else:
+            y_lo = min(-2.2, min(all_y) - 0.6) if all_y else -2.2
+            yr = [y_lo, bound]
     else:
-        yr = [0, (max(all_y) + 0.5) if all_y else 4]
+        yr = [0, (max(all_y) + 0.65) if all_y else 4]
     _grid_layout(fig, chart, xr, yr, lang=lang)
     for ann in ref_annotations:
         fig.add_annotation(name="gli-reference", **ann)
@@ -439,7 +501,7 @@ def build_figure(
         fig.add_annotation(
             text=f"GLI · {tr('phase_' + active_phase, lang)}", name="gli-reference",
             xref="paper", yref="paper", x=0.99, y=1, yshift=-2,
-            showarrow=False, font=dict(size=11, color=SLATE_500, family=FONT_UI),
+            showarrow=False, font=dict(size=11, color=SLATE_600, family=FONT_UI),
             xanchor="right", yanchor="top",
         )
     return fig
@@ -451,7 +513,7 @@ def build_svc_figure(report, offset_step=0, lang="vi", gli=None, ref_visible=Tru
         fig.update_xaxes(visible=False)
         fig.update_yaxes(visible=False)
         fig.update_layout(
-            plot_bgcolor="#f6f6f5", paper_bgcolor="#f6f6f5",
+            plot_bgcolor="#ffffff", paper_bgcolor="#ffffff",
             margin=dict(l=0, r=0, t=0, b=0), autosize=True, height=None,
             showlegend=False,
         )
@@ -459,7 +521,8 @@ def build_svc_figure(report, offset_step=0, lang="vi", gli=None, ref_visible=Tru
 
     all_x, all_y = [], []
     phase_anchors = {}
-    color_idx = 0
+    phase_slots = {"pre": 0, "post": 0}
+    draw_idx = 0
     for phase in ("pre", "post"):
         svc = (report.get("phases", {}).get(phase, {}).get("svc") or {})
         selected_name = svc.get("selected_trial")
@@ -470,7 +533,8 @@ def build_svc_figure(report, offset_step=0, lang="vi", gli=None, ref_visible=Tru
             ]
             if not pts:
                 continue
-            off = color_idx * offset_step
+            off = draw_idx * offset_step
+            draw_idx += 1
             raw_x = [p["time"] for p in pts]
             xs = [v + off for v in raw_x]
             ys = [p["volume"] for p in pts]
@@ -483,21 +547,36 @@ def build_svc_figure(report, offset_step=0, lang="vi", gli=None, ref_visible=Tru
                 label_extra = f" ({tr('svc_rejected_tag', lang)})"
             else:
                 label_extra = ""
-            color = TRIAL_COLORS[color_idx % len(TRIAL_COLORS)]
-            color_idx += 1
+            slot = phase_slots[phase]
+            phase_slots[phase] = slot + 1
+            color, symbol, fracs = _trial_style(phase, slot)
+            if is_usable:
+                line_dash = "dash" if phase == "post" else "solid"
+            else:
+                line_dash = "dashdot" if phase == "post" else "dot"
+            trace_opacity = 1.0 if is_usable else DIMMED_OPACITY
             fig.add_trace(go.Scatter(
                 x=xs, y=ys, customdata=raw_x, mode="lines",
-                name=name,
-                opacity=1.0 if is_usable else 0.45,
+                name=name, legendgroup=name,
+                opacity=trace_opacity,
                 line=dict(
                     color=color,
-                    width=2.4 if is_selected else (1.8 if is_usable else 1.4),
-                    dash="solid" if is_usable else "dot",
+                    width=2.8 if is_selected else (2.0 if is_usable else 1.3),
+                    dash=line_dash,
                 ),
                 hovertemplate=(
                     f"<b>{name}{label_extra}</b><br>"
                     f"%{{customdata:.3f}} s, %{{y:.3f}} L<extra></extra>"
                 ),
+            ))
+            mx, my = _sparse_marker_points(xs, ys, fracs)
+            fig.add_trace(go.Scatter(
+                x=mx, y=my, mode="markers", name=name,
+                legendgroup=name, showlegend=False,
+                opacity=trace_opacity,
+                marker=dict(symbol=symbol, size=7.5 if is_selected else 6.0, color=color,
+                            line=dict(width=1, color="white")),
+                hoverinfo="skip",
             ))
             if phase not in phase_anchors or is_selected:
                 phase_anchors[phase] = min(ys)
@@ -515,7 +594,7 @@ def build_svc_figure(report, offset_step=0, lang="vi", gli=None, ref_visible=Tru
             x_vc = (max(all_x) if all_x else 6) + max(0.35, x_span * 0.06)
             all_x.append(x_vc)
             all_y.extend([min(lln, pred), max(lln, pred) + 0.25])
-            halo = dict(bgcolor="rgba(246, 246, 245, 0.9)", borderpad=1.5)
+            halo = dict(bgcolor="rgba(255, 255, 255, 0.92)", borderpad=1.5)
             _add_vertical_ref_bracket(
                 fig, x_vc, lln, pred, half_w,
                 f"VC {tr('gli_ref_pred_short', lang)}",
@@ -540,7 +619,7 @@ def build_svc_figure(report, offset_step=0, lang="vi", gli=None, ref_visible=Tru
         fig.add_annotation(
             text=f"GLI · {tr('phase_' + active_phase, lang)}", name="gli-reference",
             xref="paper", yref="paper", x=0.99, y=1, yshift=-2,
-            showarrow=False, font=dict(size=11, color=SLATE_500, family=FONT_UI),
+            showarrow=False, font=dict(size=11, color=SLATE_600, family=FONT_UI),
             xanchor="right", yanchor="top",
         )
     return fig

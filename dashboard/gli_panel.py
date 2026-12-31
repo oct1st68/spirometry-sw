@@ -6,7 +6,9 @@ from dash import dcc, html
 
 from spirometry_qc.gli import INDICES, PATTERNS, bronchodilator_response
 
-from .i18n import STRINGS, DEFAULT_LANG, sex_text, tr
+from .components import GRADE_ORDER, STATUS_CLASS, STATUS_ICON, _grade_rule_text
+from .i18n import STRINGS, DEFAULT_LANG, grade_text, sex_text, status_text, tr
+from .selection import phase_reports, report_status
 
 FINDINGS = ("concavity", "plateau", "clipped", "termination", "cough", "closure", "start")
 ETHNICITY_CODES = (1, 2, 3, 4, 5)
@@ -355,33 +357,182 @@ def _summary_line(phases, lang):
     return html.P(className="gli-summary-line", children=items)
 
 
-def _doctor_panel(phases, review_key, lang):
+def _reference_missing_banner(phases, lang):
+    row_labels = {key: label for key, label, _, _ in TABLE_ROWS}
+    missing_keys = []
+    core_missing = False
+    core_present = False
+    for data in (phases or {}).values():
+        rows = data.get("rows") or {}
+        for key, row in rows.items():
+            if key in INDICES and _is_finite_num(row.get("predicted")) and _is_finite_num(row.get("lln")):
+                core_present = True
+            if row.get("issue") == "reference_missing":
+                if key in INDICES:
+                    core_missing = True
+                if key not in missing_keys:
+                    missing_keys.append(key)
+    if not missing_keys:
+        return None
+    if core_missing and not core_present:
+        msg = tr("gli_ref_missing_banner", lang)
+    else:
+        indices = ", ".join(row_labels.get(k, k.upper()) for k in missing_keys)
+        msg = tr("gli_ref_partial_missing_banner", lang, indices=indices)
+    return html.Div(
+        [
+            html.Span("!", className="gli-banner-icon", **{"aria-hidden": "true"}),
+            html.Span(msg),
+        ],
+        className="gli-ref-missing-banner",
+        role="alert",
+    )
+
+
+def _print_header(report, patient, pid, simulated, lang):
+    age = patient.get("age")
+    if isinstance(age, float) and age.is_integer():
+        age = int(age)
+    meta = tr(
+        "gli_print_header_meta",
+        lang,
+        id=pid,
+        age=age if age is not None else "—",
+        height=patient.get("height_cm") or "—",
+        sex=sex_text(patient.get("sex"), lang),
+    )
+    phase_items = []
+    for phase, view in phase_reports(report):
+        st = report_status(view)
+        grades = view.get("grades") or {}
+        g_fev1 = grade_text(grades.get("fev1", {}).get("grade", "NA"), lang)
+        g_fvc = grade_text(grades.get("fvc", {}).get("grade", "NA"), lang)
+        prefix = f"{tr('phase_' + phase, lang)}: " if phase else ""
+        phase_items.append(html.Span(
+            f"{prefix}{status_text(st, lang)} (FEV1 {g_fev1}, FVC {g_fvc})",
+            className="gli-print-phase-pill",
+        ))
+    return html.Header(className="gli-print-header", children=[
+        html.Div(className="gli-print-header-top", children=[
+            html.Strong(tr("brand_name", lang), className="gli-print-brand"),
+            html.Span(tr("gli_simulated_badge", lang), className="gli-sim-badge") if simulated else None,
+        ]),
+        html.Div(meta, className="gli-print-meta"),
+        html.Div(phase_items, className="gli-print-phases") if phase_items else None,
+    ])
+
+
+def _phase_qc_block(phase_view, lang):
+    if not phase_view or phase_view.get("_error"):
+        return None
+    grades = phase_view.get("grades") or {}
+    st = report_status(phase_view)
+    if not st and not grades:
+        return None
+    g_fev1 = grades.get("fev1", {}).get("grade", "NA")
+    g_fvc = grades.get("fvc", {}).get("grade", "NA")
+    rv = phase_view.get("report_values") or {}
+    age = (phase_view.get("patient") or {}).get("age")
+    limiting = max(("fev1", "fvc"), key=lambda m: GRADE_ORDER.get(grades.get(m, {}).get("grade", "NA"), 99))
+    lg = grades.get(limiting) or {}
+    rule_txt = _grade_rule_text(
+        lg.get("grade", "NA"),
+        lg.get("acceptable_count", 0),
+        lg.get("usable_count", 0),
+        lg.get("best_diff"),
+        age,
+        rv.get(limiting),
+        lang,
+    ) if lg else None
+    cls = STATUS_CLASS.get(st, "status-fail")
+    icon = STATUS_ICON.get(st, "!")
+    return html.Div(className="gli-phase-qc-block", children=[
+        html.Div(className="gli-phase-qc-line", children=[
+            html.Span(
+                [html.Span(icon, className="status-icon", **{"aria-hidden": "true"}), status_text(st, lang)],
+                className=f"status-badge {cls} gli-phase-qc-verdict",
+            ) if st else None,
+            html.Span(
+                f"{tr('grade_badge_fev1', lang, grade=g_fev1)} · {tr('grade_badge_fvc', lang, grade=g_fvc)}",
+                className="gli-phase-qc-grades mono-text",
+            ),
+        ]),
+        html.Div(f"{limiting.upper()}: {rule_txt}", className="gli-phase-qc-rule") if rule_txt else None,
+    ])
+
+
+def _phase_context_cards(phases, lang, report=None):
+    view_by_phase = {}
+    if report:
+        for ph, view in phase_reports(report):
+            view_by_phase[ph or "pre"] = view
+    cards = []
+    for phase, data in (phases or {}).items():
+        pattern = data.get("pattern")
+        pattern_label = tr("gli_" + (pattern or "unavailable"), lang)
+        reason_key = f"gli_reason_{pattern}" if pattern else None
+        reason_txt = tr(reason_key, lang) if reason_key and reason_key in STRINGS[DEFAULT_LANG] else tr("gli_incomplete", lang)
+        sev = data.get("severity")
+        meta_parts = [f"{tr('gli_context_pattern', lang)}: {pattern_label}"]
+        if sev:
+            meta_parts.append(tr("gli_severity", lang, level=tr("gli_" + sev, lang)))
+        qc_block = _phase_qc_block(view_by_phase.get(phase), lang)
+        cards.append(html.Div(className="gli-phase-context-item", children=[
+            html.Div(className="gli-phase-context-head", children=[
+                html.Span(tr("phase_" + phase, lang), className="gli-phase-context-title"),
+                html.Span(tr("gli_caution_short", lang), className="gli-context-caution")
+                if data.get("caution") else None,
+                html.Span(
+                    tr("gli_sign_pending", lang),
+                    className="gli-sign-badge is-pending",
+                    **{"data-phase": phase},
+                ),
+            ]),
+            qc_block,
+            html.Div(" · ".join(meta_parts), className="gli-phase-context-summary"),
+            html.Div(reason_txt, className="gli-phase-context-reason"),
+        ]))
+    return html.Div(className="gli-phase-context", children=cards)
+
+
+def _doctor_panel(phases, review_key, lang, report=None):
     choices = list(PATTERNS) + ["unavailable"]
-    decisions = [
-        {
+    fields = []
+    for phase, data in phases.items():
+        fields.append({
             "key": f"decision-{phase}",
             "label": tr("phase_" + phase, lang),
             "kind": "radio",
             "choices": [
                 *([["confirm", f"{tr('gli_confirm', lang)} ({tr('gli_' + data['pattern'], lang)})"]]
-                  if data["pattern"] else []),
+                  if data.get("pattern") else []),
                 *[[choice, tr("gli_" + choice, lang)] for choice in choices],
             ],
-        }
-        for phase, data in phases.items()
-    ]
-    fields = [
-        *decisions,
+        })
+        fields.append({
+            "key": f"override_reason_{phase}",
+            "label": f"{tr('gli_override_reason', lang)} · {tr('phase_' + phase, lang)}",
+            "kind": "textarea",
+        })
+    fields.extend([
         {"key": "findings", "label": tr("gli_findings", lang), "kind": "checkbox",
          "choices": [[key, tr("gli_" + key, lang)] for key in FINDINGS]},
         {"key": "name", "label": tr("gli_name", lang), "kind": "text"},
         {"key": "notes", "label": tr("gli_notes", lang), "kind": "textarea"},
-    ]
+    ])
     return html.Section(className="gli-doctor", children=[
         html.H3(tr("gli_doctor", lang)),
+        _phase_context_cards(phases, lang, report=report),
         html.Div(className="gli-edit", children=[
             html.Div(className="gli-fields", **{
-                "data-fields": json.dumps(fields, ensure_ascii=False), "data-review-key": review_key,
+                "data-fields": json.dumps(fields, ensure_ascii=False),
+                "data-review-key": review_key,
+                "data-override-warning": tr("gli_override_missing_warning", lang),
+                "data-label-pending": tr("gli_sign_pending", lang),
+                "data-label-confirmed": tr("gli_sign_confirmed", lang),
+                "data-label-override": tr("gli_sign_override", lang),
+                "data-label-pre": tr("gli_sign_pre_short", lang),
+                "data-label-post": tr("gli_sign_post_short", lang),
             }),
             html.Button(tr("gli_print", lang), id="gli-print", **{"data-wait": tr("gli_print_wait", lang)}, className="reset-view-btn", type="button"),
         ]),
@@ -442,19 +593,18 @@ def build_gli_panel(report, phases, review_key, lang, ethnicity=5):
         print_patient = f"{print_patient} · {tr('gli_simulated_badge', lang)}"
     return html.Div(id="gli-review-identity", key=review_key, **{"data-review-key": review_key}, children=[
         html.Div(print_patient, className="gli-print-patient"),
+        _print_header(report, patient, pid, simulated, lang),
         html.P(tr("gli_malformed", lang), className="gli-caution", role="alert")
         if patient.get("malformed_header") else None,
         html.Div(className="gli-panel-head", children=[
             html.H2(tr("gli_table_title", lang)),
             html.Span(tr("gli_simulated_badge", lang), className="gli-sim-badge") if simulated else None,
         ]),
-        html.P(tr("gli_patient", lang, id=pid, age=patient.get("age") or "—",
-                  height=patient.get("height_cm") or "—", sex=sex_text(patient.get("sex"), lang)),
-               className="gli-patient-meta"),
+        _reference_missing_banner(phases, lang),
         _report_table(report, phases, ethnicity, lang, review_key),
         _svc_note_line(report, lang),
         _summary_line(phases, lang),
-        _doctor_panel(phases, review_key, lang),
+        _doctor_panel(phases, review_key, lang, report=report),
     ])
 
 
@@ -462,27 +612,70 @@ def build_plot_legend(fig, chart_id):
     if fig.layout.showlegend is not False:
         return None
 
+    marker_by_name = {}
+    for trace in fig.data:
+        if trace.mode == "markers" and trace.name and trace.marker and trace.marker.symbol:
+            marker_by_name.setdefault(trace.name, trace.marker.symbol)
+
+    marker_glyphs = {
+        "circle": "●",
+        "square": "■",
+        "triangle-up": "▲",
+        "hexagon": "⬡",
+        "diamond": "◆",
+        "triangle-left": "◀",
+        "pentagon": "⬟",
+        "star": "★",
+        "diamond-open": "◇",
+        "triangle-down-open": "▽",
+        "x": "×",
+    }
+
     items = []
     for trace in fig.data:
         if trace.showlegend is False:
             continue
         if trace.mode == "lines":
-            symbol, color = "━", trace.line.color
+            dash = getattr(trace.line, "dash", None) or "solid"
+            marker_name = marker_by_name.get(trace.name)
+            marker_symbol = marker_glyphs.get(marker_name, "")
+            color = trace.line.color
+            items.append((trace.name, marker_symbol, color, "trace", dash, marker_name or ""))
         else:
-            symbol = {"diamond-open": "◇", "triangle-down-open": "▽", "x": "×"}.get(trace.marker.symbol)
+            marker_name = trace.marker.symbol
+            marker_symbol = marker_glyphs.get(marker_name)
             color = trace.marker.color
-        if symbol:
-            items.append((trace.name, symbol, color, "trace"))
+            if marker_symbol:
+                items.append((trace.name, marker_symbol, color, "trace", "", marker_name or ""))
     for shape in fig.layout.shapes:
         if shape.showlegend:
-            symbol = "┄" if shape.line.dash == "dash" else "···"
-            items.append((shape.name, symbol, shape.line.color, "shape"))
+            dash = shape.line.dash or "dot"
+            items.append((shape.name, "", shape.line.color, "shape", dash, ""))
     return [
         html.Button([
-            html.Span(symbol, style={"color": color}, **{"aria-hidden": "true"}),
+            html.Span(
+                [
+                    html.Span(
+                        className=f"gli-swatch-line is-{dash}",
+                        style={"--swatch-color": color},
+                    ) if dash else None,
+                    html.Span(
+                        marker_symbol,
+                        className="gli-legend-marker",
+                        style={"color": color},
+                    ) if marker_symbol else None,
+                ],
+                className="gli-legend-swatch",
+                **{"aria-hidden": "true"},
+            ),
             name,
         ], key=f"{fig.layout.meta['reviewKey']}:{kind}:{name}", type="button", className="gli-legend-item", **{
-            "data-chart": chart_id, "data-kind": kind, "data-series": name, "aria-pressed": "true",
+            "data-chart": chart_id,
+            "data-kind": kind,
+            "data-series": name,
+            "data-dash": dash,
+            "data-marker": marker_name,
+            "aria-pressed": "true",
         })
-        for name, symbol, color, kind in items
+        for name, marker_symbol, color, kind, dash, marker_name in items
     ]

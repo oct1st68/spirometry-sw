@@ -24,10 +24,10 @@ GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "U": 5, "F": 6, "NA": 7}
 
 NAV_ITEMS = (
     ("overview-section", "nav_overview"),
-    ("metrics-section", "nav_metrics"),
     ("charts-section", "nav_curves"),
-    ("checklist-section", "nav_checklist"),
+    ("metrics-section", "nav_metrics"),
     ("trials-section", "nav_trials"),
+    ("checklist-section", "nav_checklist"),
     ("patients-section", "nav_patients"),
 )
 
@@ -47,12 +47,24 @@ def grade_label(grade, lang="vi"):
     return grade_text(grade, lang)
 
 
+STATUS_ICON = {
+    "PASS": "✓",
+    "USABLE_WITH_CAUTION": "!",
+    "NEED_REPEAT": "✕",
+    "ERROR": "✕",
+}
+
+
 def _status_badge(status, lang="vi", phase=None, class_name=None):
     label = status_text(status, lang)
     cls = STATUS_CLASS.get(status, "status-fail")
     if phase:
         label = f"{tr(f'phase_{phase}', lang)} · {label}"
-    return html.Span(label, className=class_name or f"status-badge {cls}")
+    icon = STATUS_ICON.get(status, "!")
+    return html.Span(
+        [html.Span(icon, className="status-icon", **{"aria-hidden": "true"}), label],
+        className=class_name or f"status-badge {cls}",
+    )
 
 
 def _trial_name(report, trial_index, lang="vi"):
@@ -244,6 +256,7 @@ def _hero_content(report, lang, phase, phase_counts=None):
             html.Span(className=dot_cls, **{"aria-hidden": "true"}),
             html.Span(f"{tr(f'phase_{phase}', lang)} · {eyebrow_txt}" if phase else eyebrow_txt),
         ]),
+        _hero_meta(report, lang),
         html.H1(className="hero-headline", children=[
             html.Span(line_main, className="hero-line-main"),
             html.Br(),
@@ -251,6 +264,22 @@ def _hero_content(report, lang, phase, phase_counts=None):
         ]),
         html.P(rec, className="hero-rec") if rec else None,
     ])
+
+
+def _hero_meta(report, lang="vi"):
+    if not report or report.get("_error") or report.get("session_status") == "ERROR":
+        return None
+    patient = report.get("patient", {})
+    age = patient.get("age")
+    if isinstance(age, float) and age.is_integer():
+        age = int(age)
+    items = [
+        tr("age_fmt", lang, age=age) if age is not None else tr("missing_val", lang),
+        sex_text(patient.get("sex"), lang),
+    ]
+    if patient.get("height_cm") is not None:
+        items.append(f"{patient['height_cm']} cm")
+    return html.Div(" · ".join(items), className="hero-meta mono-text")
 
 
 def build_hero(store, report, status_filter, lang="vi"):
@@ -267,7 +296,6 @@ def build_hero(store, report, status_filter, lang="vi"):
             headings = [_hero_content(phases[0][1], lang, None, phase_counts=counts)]
     return html.Div(className="hero-inner", children=[
         headings[0] if len(headings) == 1 else html.Div(headings, className="phase-headings"),
-        html.Div(className="hero-kpis", children=build_hero_kpis(store, status_filter, lang)),
     ])
 
 
@@ -305,6 +333,10 @@ def _repeatability_tile(measure, grade, value, age, lang="vi"):
             ),
             html.P(tr("source_acceptable_max", lang), className="tile-note tile-note-muted"),
         ])
+        notes = [
+            tr("repeatability_detail", lang, diff=fmt_vol(diff, lang), tol=fmt_vol(tolerance, lang)),
+            tr("source_acceptable_max", lang),
+        ]
     else:
         chip = html.Span(
             grade_label(g_code, lang) if value is not None else tr("chip_na", lang),
@@ -312,12 +344,13 @@ def _repeatability_tile(measure, grade, value, age, lang="vi"):
         )
         source_key = "source_usable_max" if g_code == "U" else "source_acceptable_max"
         src_note = tr(source_key if value is not None else "source_no_usable", lang)
+        notes = [tr("repeatability_need_two", lang), src_note]
         foot = html.Div(className="tile-foot", children=[
-            html.P(tr("repeatability_need_two", lang), className="tile-note"),
-            html.P(src_note, className="tile-note tile-note-muted"),
+            html.P(notes[0], className="tile-note"),
+            html.P(notes[1], className="tile-note tile-note-muted"),
         ])
 
-    return html.Div(className="metric-tile repeatability-card", children=[
+    return html.Div(className="metric-tile repeatability-card", title=" \u00b7 ".join(notes), children=[
         html.Div(className="tile-top", children=[
             html.Span(tr("cat_volume", lang), className="tile-cat"),
             chip,
@@ -355,7 +388,8 @@ def _plain_metric_tile(cat_key, name_key, value, unit, source_text, lang="vi"):
         tr("chip_no_threshold", lang) if has_val else tr("chip_na", lang),
         className="tile-chip status-neutral",
     )
-    return html.Div(className="metric-tile", children=[
+    notes = [text for text in (source_text, tr("no_threshold_note", lang)) if text]
+    return html.Div(className="metric-tile", title=" \u00b7 ".join(notes), children=[
         html.Div(className="tile-top", children=[
             html.Span(tr(cat_key, lang), className="tile-cat"),
             chip,
@@ -419,6 +453,53 @@ def _session_grade(grades):
     return max((g1, g2), key=lambda g: GRADE_ORDER.get(g, 99))
 
 
+def _grade_thresholds(age, value):
+    largest = value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+    if age is not None and age <= 6:
+        return (
+            max(0.100, 0.10 * largest),
+            max(0.150, 0.10 * largest),
+            max(0.200, 0.10 * largest),
+        )
+    return (0.150, 0.200, 0.250)
+
+
+def _fmt_boundary_diff(diff, thresholds, lang="vi"):
+    if not (isinstance(diff, (int, float)) and not isinstance(diff, bool)):
+        return tr("missing_val", lang)
+    limits = [
+        t for t in thresholds
+        if isinstance(t, (int, float)) and not isinstance(t, bool)
+    ]
+    for precision in range(3, 10):
+        text = f"{diff:.{precision}f}"
+        if all(diff == limit or text != f"{limit:.{precision}f}" for limit in limits):
+            return text
+    return repr(diff)
+
+
+def _grade_rule_text(grade_code, acc, use, diff, age, value, lang="vi"):
+    t150, t200, t250 = _grade_thresholds(age, value)
+    diff_txt = _fmt_boundary_diff(diff, (t150, t200, t250), lang)
+    if grade_code == "A":
+        return tr("grade_rule_A", lang, acc=acc, diff=diff_txt, t150=fmt_vol(t150, lang))
+    if grade_code == "B":
+        return tr("grade_rule_B", lang, acc=acc, diff=diff_txt, t150=fmt_vol(t150, lang))
+    if grade_code == "C":
+        return tr("grade_rule_C", lang, acc=acc, diff=diff_txt, t150=fmt_vol(t150, lang), t200=fmt_vol(t200, lang))
+    if grade_code == "D":
+        return tr("grade_rule_D", lang, acc=acc, diff=diff_txt, t200=fmt_vol(t200, lang), t250=fmt_vol(t250, lang))
+    if grade_code == "E":
+        if acc >= 2 and diff is not None:
+            return tr("grade_rule_E_diff", lang, acc=acc, diff=diff_txt, t250=fmt_vol(t250, lang))
+        return tr("grade_rule_E_one", lang, acc=acc, use=use)
+    if grade_code == "U":
+        return tr("grade_rule_U", lang, acc=acc, use=use)
+    if grade_code == "F":
+        return tr("grade_rule_F", lang, acc=acc, use=use)
+    return tr("grade_rule_no_diff", lang, acc=acc)
+
+
 def _grade_ruler(measure, grade, value, age, lang="vi"):
     name = measure.upper()
     diff = grade.get("best_diff") if grade else None
@@ -436,9 +517,10 @@ def _grade_ruler(measure, grade, value, age, lang="vi"):
     if diff is not None and value is not None:
         tol = repeatability_tolerance(age, value)
         pct = min(diff / (2 * tol), 1) * 100
+        diff_txt = _fmt_boundary_diff(diff, _grade_thresholds(age, value), lang)
         marker = html.Span(className="ruler-active", style={"left": f"{pct}%"})
-        detail = tr("grade_diff_short", lang, diff=fmt_vol(diff, lang), tol=fmt_vol(tol, lang))
-        aria = tr("grade_ruler_label", lang, measure=name, diff=fmt_vol(diff, lang), tol=fmt_vol(tol, lang))
+        detail = tr("grade_diff_short", lang, diff=diff_txt, tol=fmt_vol(tol, lang))
+        aria = tr("grade_ruler_label", lang, measure=name, diff=diff_txt, tol=fmt_vol(tol, lang))
         scale_labels = ["0", f"{tol:.3f} L", f"{2 * tol:.3f} L"]
     else:
         detail = tr("grade_no_diff", lang)
@@ -463,6 +545,10 @@ def _grade_ruler(measure, grade, value, age, lang="vi"):
             html.Span(s) for s in scale_labels
         ]) if scale_labels else None,
         html.Div(tr("grade_counts", lang, acc=acc, use=use), className="grade-ruler-counts"),
+        html.P(
+            _grade_rule_text(g_code, acc, use, diff, age, value, lang),
+            className="grade-rule",
+        ),
     ])
 
 
@@ -474,18 +560,16 @@ def build_grade_card(report, lang="vi"):
 def _phase_grade_card(report, lang, phase):
     valid = report is not None and not report.get("_error") and report.get("session_status") != "ERROR"
     if not valid:
-        return html.Div(className="dark-card-inner", children=[
-            html.Div(className="dark-glow-lime", **{"aria-hidden": "true"}),
-            html.Div(className="dark-glow-green", **{"aria-hidden": "true"}),
-            html.Div(className="dark-card-content", children=[
+        return html.Div(className="grade-inner", children=[
+            html.Div(className="grade-content", children=[
                 html.Div(className="bento-head", children=[
-                    html.H2(tr("grade_card_title", lang), className="dark-title"),
-                    html.Span(tr("grade_na", lang), className="dark-pill"),
+                    html.H2(tr("grade_card_title", lang), className="grade-title"),
+                    html.Span(tr("grade_na", lang), className="grade-pill"),
                 ]),
-                html.P(tr("grade_card_subtitle_empty", lang), className="dark-subtitle"),
-                html.Div(className="dark-hero-figure", children=[
-                    html.Span(tr("missing_val", lang), className="dark-big-value"),
-                    html.Span(tr("grade_session_label", lang), className="dark-big-unit"),
+                html.P(tr("grade_card_subtitle_empty", lang), className="grade-subtitle"),
+                html.Div(className="grade-figure", children=[
+                    html.Span(tr("missing_val", lang), className="grade-big-value"),
+                    html.Span(tr("grade_session_label", lang), className="grade-big-unit"),
                 ]),
             ]),
         ])
@@ -496,27 +580,25 @@ def _phase_grade_card(report, lang, phase):
     session_g = _session_grade(grades)
     status = report.get("session_status")
 
-    return html.Div(className="dark-card-inner", children=[
-        html.Div(className="dark-glow-lime", **{"aria-hidden": "true"}),
-        html.Div(className="dark-glow-green", **{"aria-hidden": "true"}),
-        html.Div(className="dark-card-content", children=[
+    return html.Div(className="grade-inner", children=[
+        html.Div(className="grade-content", children=[
             html.Div(className="bento-head", children=[
-                html.H2(tr("grade_card_title", lang), className="dark-title"),
-                _status_badge(status, lang, phase, "dark-pill"),
+                html.H2(tr("grade_card_title", lang), className="grade-title"),
+                _status_badge(status, lang, phase, "grade-pill"),
             ]),
-            html.P(tr("grade_card_subtitle", lang), className="dark-subtitle"),
-            html.Div(className="dark-hero-figure", children=[
+            html.P(tr("grade_card_subtitle", lang), className="grade-subtitle"),
+            html.Div(className="grade-figure", children=[
                 html.Span(session_g if session_g != "NA" else tr("missing_val", lang),
-                          className="dark-big-value"),
-                html.Div(className="dark-big-meta", children=[
-                    html.Span(tr("grade_session_label", lang), className="dark-big-unit"),
+                          className="grade-big-value"),
+                html.Div(className="grade-big-meta", children=[
+                    html.Span(tr("grade_session_label", lang), className="grade-big-unit"),
                     html.Span(
                         f"{tr('grade_badge_fev1', lang, grade=grades['fev1']['grade'])} · {tr('grade_badge_fvc', lang, grade=grades['fvc']['grade'])}",
-                        className="dark-sub-line mono-text",
+                        className="grade-sub-line mono-text",
                     ),
                 ]),
             ]),
-            html.Div(className="dark-rulers", children=[
+            html.Div(className="grade-rulers", children=[
                 _grade_ruler("fev1", grades.get("fev1", {}), rv.get("fev1"), age, lang),
                 _grade_ruler("fvc", grades.get("fvc", {}), rv.get("fvc"), age, lang),
             ]),
@@ -566,6 +648,17 @@ def build_patient_list(store, status_filter, reviewed, selected_pidx, lang="vi")
         s_txt = sex_text(p.get("sex"), lang)
         rows.append(html.Div(
             className=f"patient-row{' is-selected' if is_sel else ''}{' is-reviewed' if is_rev else ''}",
+            **{
+                "data-patient-index": str(i),
+                "data-review-key": f"{r.get('_review_batch', '')}:{i}",
+                "data-phases": ",".join((phase or "pre") for phase, _ in views),
+                "data-search-text": f"{p.get('id') or f'#{i + 1}'} {age_txt} {s_txt}".lower(),
+                "data-label-pending": tr("gli_sign_pending", lang),
+                "data-label-confirmed": tr("gli_sign_confirmed", lang),
+                "data-label-override": tr("gli_sign_override", lang),
+                "data-label-pre": tr("gli_sign_pre_short", lang),
+                "data-label-post": tr("gli_sign_post_short", lang),
+            },
             children=[
                 html.Button(
                     id={"type": "patient-item", "index": i},
@@ -583,6 +676,17 @@ def build_patient_list(store, status_filter, reviewed, selected_pidx, lang="vi")
                                 for phase, view in views
                             ], className="mono-text"),
                         ]),
+                        html.Div(
+                            className="patient-sign-badges",
+                            children=[
+                                html.Span(
+                                    f"{tr('gli_sign_' + (phase or 'pre') + '_short', lang)}: {tr('gli_sign_pending', lang)}",
+                                    className="patient-sign-pill is-pending",
+                                    **{"data-phase": phase or "pre"},
+                                )
+                                for phase, _ in views
+                            ],
+                        ),
                     ],
                 ),
                 html.Button(
@@ -663,12 +767,14 @@ def build_error_list(report, vis, active_key=None, lang="vi"):
             sev_txt = severity_text(severity, lang)
             chart_tag = tr("fv_title", lang) if e.get("chart") == "flow-volume" else tr("vt_title", lang)
             redo = redo_action(e, lang)
+            phase_key = "post" if t.get("phase") == "post" else "pre"
             items.append(html.Button(
                 id={"type": "err-btn", "key": key},
                 n_clicks=0,
                 title=reason_text(e, lang),
                 className=f"issue-btn{' is-selected' if is_active else ''}",
                 style={"borderColor": c} if is_active else None,
+                **{"aria-pressed": "true" if is_active else "false"},
                 children=[
                     html.Div(className="issue-row-inner", children=[
                         html.Span(
@@ -678,6 +784,7 @@ def build_error_list(report, vis, active_key=None, lang="vi"):
                         ),
                         html.Div(className="issue-copy", children=[
                             html.Div(className="issue-btn-meta", children=[
+                                html.Span(tr(f"phase_{phase_key}", lang), className=f"issue-phase-tag is-{phase_key}"),
                                 html.Span(t["display_name"], className="issue-trial"),
                                 html.Span(sev_txt, className="issue-severity"),
                             ]),
@@ -809,8 +916,11 @@ def build_metrics_table(report, vis, focused_trial=None, lang="vi"):
         rows.append(html.Tr(
             id={"type": "trial-row", "index": tidx},
             n_clicks=0,
+            tabIndex=0,
+            role="button",
             className=f"trial-row{' is-selected' if is_sel else ''}",
             title=tr("trial_row_title", lang),
+            **{"aria-pressed": "true" if is_sel else "false"},
             children=[
                 html.Td(t["display_name"], className="metrics-td col-left trial-name-cell"),
                 html.Td(html.Span(phase, className=phase_cls), className="metrics-td col-center"),

@@ -23,7 +23,7 @@ from dashboard.components import (
     build_trial_options,
 )
 from dashboard.figures import build_figure
-from dashboard.gli_panel import _report_table
+from dashboard.gli_panel import _doctor_panel, _report_table
 from dashboard.i18n import STRINGS, recommendation_text
 from dashboard.selection import err_key, filter_patient_indices, report_status
 
@@ -518,7 +518,9 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(tr.opacity, 1.0)
                 self.assertGreater(tr.line.width, 2.0)
             else:
-                self.assertLess(tr.opacity, 0.3)
+                self.assertGreaterEqual(tr.opacity, 0.7)
+                self.assertLess(tr.opacity, 1.0)
+                self.assertLess(tr.line.width, 2.0)
         self.assertFalse(rendered[11])
 
         with patch.object(callbacks, "ctx", _ctx({"type": "trial-row", "index": target_trial}, value=1)):
@@ -531,8 +533,15 @@ class DashboardTests(unittest.TestCase):
 
         fig_row = build_figure(report, "flow-volume", vis, None, 0.8, selected_trial=target_trial)
         row_curves = [tr for tr in fig_row.data if tr.mode == "lines"]
-        self.assertTrue(any(tr.name == focused_name and tr.opacity == 1.0 for tr in row_curves))
-        self.assertTrue(any(tr.name != focused_name and tr.opacity < 0.3 for tr in row_curves))
+        focused_curve = next(tr for tr in row_curves if tr.name == focused_name)
+        self.assertEqual(focused_curve.opacity, 1.0)
+        self.assertGreater(focused_curve.line.width, 2.0)
+        peer_curves = [tr for tr in row_curves if tr.name != focused_name]
+        self.assertTrue(peer_curves)
+        for tr in peer_curves:
+            self.assertGreaterEqual(tr.opacity, 0.7)
+            self.assertLess(tr.opacity, 1.0)
+            self.assertLess(tr.line.width, 2.0)
 
         with patch.object(callbacks, "ctx", _ctx("btn-reset-view", value=1)):
             reset_out = callbacks.update_selection_state(
@@ -589,6 +598,63 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(other_name, stale_sticky)
         self.assertNotIn(focused_name, stale_sticky)
 
+    def test_override_reason_field_is_per_phase_and_patient(self):
+        import json
+
+        phases = {
+            "pre": {"pattern": "normal", "rows": {}},
+            "post": {"pattern": "obstructive", "rows": {}},
+        }
+        for lang in STRINGS:
+            with self.subTest(lang=lang):
+                panel = _doctor_panel(phases, "batch-a:0", lang)
+                host = next(node for node in _iter_components(panel)
+                            if isinstance(node, html.Div) and "gli-fields" in node.className)
+                self.assertEqual(host.__dict__["data-review-key"], "batch-a:0")
+                fields = json.loads(host.__dict__["data-fields"])
+                keys = [field["key"] for field in fields]
+                self.assertIn("override_reason_pre", keys)
+                self.assertIn("override_reason_post", keys)
+                reason = next(field for field in fields if field["key"] == "override_reason_pre")
+                self.assertEqual(reason["kind"], "textarea")
+                self.assertIn(STRINGS[lang]["gli_override_reason"], reason["label"])
+                self.assertIn(STRINGS[lang]["phase_pre"], reason["label"])
+
+        other = _doctor_panel({"pre": phases["pre"]}, "batch-a:1", "vi")
+        other_host = next(node for node in _iter_components(other)
+                          if isinstance(node, html.Div) and "gli-fields" in node.className)
+        other_keys = [field["key"] for field in json.loads(other_host.__dict__["data-fields"])]
+        self.assertIn("override_reason_pre", other_keys)
+        self.assertNotIn("override_reason_post", other_keys)
+        self.assertEqual(other_host.__dict__["data-review-key"], "batch-a:1")
+
+    def test_shell_keeps_rail_evidence_and_batch_counts(self):
+        app = create_app()
+
+        def ids_under(node):
+            found = set()
+            for comp in _iter_components(node):
+                cid = getattr(comp, "id", None)
+                if isinstance(cid, str):
+                    found.add(cid)
+            return found
+
+        rail = _find_by_id(app.layout, "patients-section")
+        self.assertIn("patient-rail", rail.className)
+        self.assertTrue({"patient-list", "filter-bar", "reviewed-count"} <= ids_under(rail))
+
+        stage = _find_by_id(app.layout, "charts-section")
+        self.assertIn("evidence-stage", stage.className)
+        self.assertTrue({"fv-card", "vt-card", "error-list", "grade-card", "gli-panel"} <= ids_under(stage))
+
+        top_bar = _find_by_id(app.layout, "top-bar")
+        self.assertIn("batch-kpis", ids_under(top_bar))
+
+        grade_card = _find_by_id(app.layout, "grade-card")
+        glows = [node for node in _iter_components(grade_card)
+                 if "glow" in (getattr(node, "className", "") or "")]
+        self.assertEqual(glows, [])
+
     def test_c9_checks_panel_collapses_passed_criteria(self):
         found_mixed = False
         for report in self.reports:
@@ -599,6 +665,424 @@ class DashboardTests(unittest.TestCase):
             if details:
                 found_mixed = True
         self.assertTrue(found_mixed)
+
+    def test_chart_palette_distinguishes_trials_phases_errors_and_gli(self):
+        import plotly.graph_objects as go
+        from dashboard.figures import build_svc_figure
+        from dashboard.gli_panel import build_plot_legend
+        from dashboard.theme import (
+            GLI_REF_COLOR, POST_MARKER_SYMBOLS, POST_TRIAL_COLORS,
+            PRE_MARKER_SYMBOLS, PRE_TRIAL_COLORS, SEVERITY_COLOR, TRIAL_COLORS,
+        )
+
+        def rgb(hex_color):
+            h = hex_color.lstrip("#")
+            return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+        def to_lin(c):
+            v = c / 255.0
+            return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+        def from_lin(v):
+            v = max(0.0, min(1.0, v))
+            return round(255 * (12.92 * v if v <= 0.0031308 else 1.055 * (v ** (1 / 2.4)) - 0.055))
+
+        def luminance(channels):
+            r, g, b = (to_lin(c) for c in channels)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        def contrast_on_white(hex_color, opacity=1.0):
+            r, g, b = rgb(hex_color)
+            blended = (
+                round(r * opacity + 255 * (1 - opacity)),
+                round(g * opacity + 255 * (1 - opacity)),
+                round(b * opacity + 255 * (1 - opacity)),
+            )
+            return (1.0 + 0.05) / (luminance(blended) + 0.05)
+
+        matrices = {
+            "normal": ((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+            "protan": ((0.152286, 1.052583, -0.204868), (0.114503, 0.786281, 0.099216), (-0.003882, -0.048116, 1.051998)),
+            "deutan": ((0.367322, 0.860646, -0.227968), (0.280085, 0.672501, 0.047413), (-0.011820, 0.042940, 0.968881)),
+            "tritan": ((1.255528, -0.076749, -0.178779), (-0.078411, 0.930809, 0.147602), (0.004733, 0.691367, 0.303900)),
+        }
+
+        def lab(hex_color, kind):
+            lin = [to_lin(c) for c in rgb(hex_color)]
+            sim = [from_lin(sum(row[i] * lin[i] for i in range(3))) for row in matrices[kind]]
+            r, g, b = (to_lin(c) for c in sim)
+            def f(t):
+                return t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+            fx = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047)
+            fy = f(0.2126729 * r + 0.7151522 * g + 0.0721750 * b)
+            fz = f((0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883)
+            return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
+
+        def delta_e(c1, c2, kind):
+            a, b = lab(c1, kind), lab(c2, kind)
+            return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
+
+        all_colors = list(PRE_TRIAL_COLORS) + list(POST_TRIAL_COLORS)
+        self.assertEqual(len(set(all_colors)), len(all_colors))
+        self.assertTrue(set(PRE_TRIAL_COLORS).isdisjoint(POST_TRIAL_COLORS))
+        self.assertTrue(set(PRE_MARKER_SYMBOLS).isdisjoint(POST_MARKER_SYMBOLS))
+        self.assertEqual(len(TRIAL_COLORS), 6)
+        for color in all_colors:
+            r, g, b = rgb(color)
+            self.assertFalse(r == g == b)
+            self.assertGreaterEqual(contrast_on_white(color), 4.0)
+            self.assertGreaterEqual(contrast_on_white(color, 0.80), 3.0)
+            self.assertNotEqual(color, GLI_REF_COLOR)
+            self.assertNotIn(color, {
+                SEVERITY_COLOR["critical"],
+                SEVERITY_COLOR["major"],
+                SEVERITY_COLOR["warning"],
+            })
+
+        for kind, floor in (("normal", 25.0), ("protan", 15.0), ("deutan", 15.0)):
+            for i in range(len(TRIAL_COLORS)):
+                for j in range(i + 1, len(TRIAL_COLORS)):
+                    self.assertGreaterEqual(delta_e(TRIAL_COLORS[i], TRIAL_COLORS[j], kind), floor)
+
+        for report in self.reports:
+            if report.get("_error") or report.get("session_status") == "ERROR":
+                continue
+            vis = [t["trial_index"] for t in report["trials"]]
+            fig = build_figure(report, "flow-volume", vis, None, 0.0)
+            line_traces = [tr for tr in fig.data if tr.mode == "lines"]
+            marker_traces = [tr for tr in fig.data if tr.mode == "markers" and tr.hoverinfo == "skip"]
+            self.assertEqual(len(line_traces), len(vis))
+            self.assertEqual(len(marker_traces), len(vis))
+            self.assertEqual(len({tr.line.color for tr in line_traces}), len(line_traces))
+            self.assertEqual(len({tr.marker.symbol for tr in marker_traces}), len(marker_traces))
+            for tr in line_traces:
+                expected_dash = "dash" if tr.name.startswith("Post") else "solid"
+                self.assertEqual(tr.line.dash, expected_dash)
+                expected_set = POST_TRIAL_COLORS if tr.name.startswith("Post") else PRE_TRIAL_COLORS
+                self.assertIn(tr.line.color, expected_set)
+            if len(vis) >= 2:
+                full_colors = {tr.name: tr.line.color for tr in line_traces}
+                sub_fig = build_figure(report, "flow-volume", vis[1:], None, 0.0)
+                sub_colors = {tr.name: tr.line.color for tr in sub_fig.data if tr.mode == "lines"}
+                for name, color in sub_colors.items():
+                    self.assertEqual(color, full_colors[name])
+
+        four_pre = {
+            "trials": [
+                {
+                    "trial_index": i,
+                    "display_name": f"Pre {i + 1}",
+                    "phase": "pre",
+                    "flow_volume": [{"volume": 0.0, "flow": 0.0}, {"volume": 1.0, "flow": 4.0}],
+                    "volume_time": [{"time": 0.0, "volume": 0.0}, {"time": 1.0, "volume": 1.0}],
+                }
+                for i in range(4)
+            ] + [
+                {
+                    "trial_index": 4,
+                    "display_name": "Post 1",
+                    "phase": "post",
+                    "flow_volume": [{"volume": 0.0, "flow": 0.0}, {"volume": 1.0, "flow": 4.2}],
+                    "volume_time": [{"time": 0.0, "volume": 0.0}, {"time": 1.0, "volume": 1.1}],
+                }
+            ],
+        }
+        fig_4 = build_figure(four_pre, "flow-volume", [0, 1, 2, 3, 4], None, 0.0)
+        lines_4 = [tr for tr in fig_4.data if tr.mode == "lines"]
+        self.assertNotEqual(lines_4[3].line.color, lines_4[4].line.color)
+        self.assertIn(lines_4[3].line.color, PRE_TRIAL_COLORS)
+        self.assertIn(lines_4[4].line.color, POST_TRIAL_COLORS)
+
+        svc_report = {
+            "phases": {
+                "pre": {
+                    "svc": {
+                        "trials": [{
+                            "display_name": "SVC Pre 1",
+                            "usable": False,
+                            "operator_rejected": True,
+                            "volume_time": [{"time": 0.0, "volume": 0.0}, {"time": 2.0, "volume": 3.0}],
+                        }],
+                    },
+                },
+                "post": {
+                    "svc": {
+                        "trials": [{
+                            "display_name": "SVC Post 1",
+                            "usable": False,
+                            "operator_rejected": True,
+                            "volume_time": [{"time": 0.0, "volume": 0.0}, {"time": 2.0, "volume": 3.2}],
+                        }],
+                    },
+                },
+            },
+        }
+        svc_fig = build_svc_figure(svc_report)
+        svc_lines = [tr for tr in svc_fig.data if tr.mode == "lines"]
+        self.assertEqual([tr.line.dash for tr in svc_lines], ["dot", "dashdot"])
+
+        legend_fig = go.Figure(svc_fig.data)
+        legend_fig.update_layout(showlegend=False, meta={"reviewKey": "batch:0"})
+        legend = build_plot_legend(legend_fig, "svc-graph")
+        self.assertEqual(len(legend), 2)
+        self.assertEqual(legend[0].__dict__["data-dash"], "dot")
+        self.assertEqual(legend[1].__dict__["data-dash"], "dashdot")
+        self.assertEqual(legend[0].__dict__["data-marker"], PRE_MARKER_SYMBOLS[0])
+        self.assertEqual(legend[1].__dict__["data-marker"], POST_MARKER_SYMBOLS[0])
+        self.assertNotEqual(legend[0].children[0].children, legend[1].children[0].children)
+
+    def test_grade_rule_explains_actual_grade_criterion(self):
+        from dashboard.components import _grade_rule_text
+
+        cases = [
+            ("A", 3, 3, 0.080, 40, 4.0, "≥3", "0.150"),
+            ("B", 2, 2, 0.120, 40, 4.0, "2", "0.150"),
+            ("C", 3, 3, 0.180, 40, 4.0, "0.150", "0.200"),
+            ("D", 2, 2, 0.230, 40, 4.0, "0.200", "0.250"),
+            ("E", 2, 2, 0.300, 40, 4.0, "0.250", "0.300"),
+            ("E", 1, 2, None, 40, 4.0, "1", "2"),
+            ("U", 0, 1, None, 40, 4.0, "0", "1"),
+            ("F", 0, 0, None, 40, 4.0, "0", "0"),
+            ("A", 3, 3, 0.110, 5, 1.5, "0.150", "0.110"),
+        ]
+        for lang in ("vi", "en"):
+            for grade, acc, use, diff, age, val, token1, token2 in cases:
+                with self.subTest(lang=lang, grade=grade, acc=acc, age=age):
+                    text = _grade_rule_text(grade, acc, use, diff, age, val, lang)
+                    self.assertIn(f"Grade {grade}", text)
+                    self.assertIn(token1, text)
+                    self.assertIn(token2, text)
+
+    def test_layout_places_metrics_before_charts_and_has_loading_and_search(self):
+        app = create_app()
+        main = next(node for node in _iter_components(app.layout)
+                    if isinstance(node, html.Main))
+        section_ids = [getattr(child, "id", None) for child in main.children]
+        self.assertLess(section_ids.index("overview-section"), section_ids.index("metrics-section"))
+        self.assertLess(section_ids.index("metrics-section"), section_ids.index("charts-section"))
+        self.assertIsNotNone(_find_by_id(app.layout, "patient-search"))
+        loading_nodes = [node for node in _iter_components(app.layout) if isinstance(node, dcc.Loading)]
+        self.assertGreaterEqual(len(loading_nodes), 5)
+
+    def test_issue_btn_and_trial_row_accessibility_hooks(self):
+        report = self.by_id["BN006"][1]
+        vis = [t["trial_index"] for t in report["trials"]]
+        issue_btns = build_error_list(report, vis, lang="en")
+        self.assertTrue(issue_btns)
+        for btn in issue_btns:
+            self.assertEqual(btn.className, "issue-btn")
+            self.assertEqual(btn.__dict__["aria-pressed"], "false")
+            self.assertTrue(any(
+                "issue-phase-tag" in (getattr(c, "className", "") or "")
+                for c in _iter_components(btn)
+            ))
+        table = build_metrics_table(report, vis, focused_trial=vis[0], lang="en")
+        rows = table.children[1].children
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(row.tabIndex, 0)
+            self.assertEqual(row.role, "button")
+            self.assertIn(row.__dict__["aria-pressed"], ("true", "false"))
+        self.assertEqual(rows[0].__dict__["aria-pressed"], "true")
+
+    def test_patient_row_sign_hooks_and_missing_gli_banner(self):
+        from dashboard.components import build_patient_list
+        from dashboard.gli_panel import build_gli_panel
+
+        rows = build_patient_list(self.reports[:2], "ALL", [], 0, "en")
+        for idx, row in enumerate(rows):
+            self.assertEqual(row.__dict__["data-patient-index"], str(idx))
+            self.assertIn("data-review-key", row.__dict__)
+            self.assertIn("data-phases", row.__dict__)
+            self.assertTrue(any(
+                "patient-sign-badges" in (getattr(c, "className", "") or "")
+                for c in _iter_components(row)
+            ))
+
+        report = self.by_id["BN001"][1]
+        missing_phases = {
+            "pre": {
+                "pattern": None,
+                "severity": None,
+                "caution": False,
+                "rows": {"fev1": {"issue": "reference_missing"}},
+            }
+        }
+        for lang in ("vi", "en"):
+            with self.subTest(lang=lang):
+                panel = build_gli_panel(report, missing_phases, "batch:0", lang)
+                nodes = list(_iter_components(panel))
+                self.assertTrue(any(
+                    "gli-ref-missing-banner" in (getattr(n, "className", "") or "")
+                    and getattr(n, "role", None) == "alert"
+                    for n in nodes
+                ))
+                self.assertTrue(any(
+                    "gli-print-header" in (getattr(n, "className", "") or "")
+                    for n in nodes
+                ))
+                self.assertFalse(any(
+                    "gli-patient-meta" in (getattr(n, "className", "") or "")
+                    for n in nodes
+                ))
+                self.assertTrue(any(
+                    "gli-phase-context" in (getattr(n, "className", "") or "")
+                    for n in nodes
+                ))
+                self.assertTrue(any(
+                    "gli-sign-badge" in (getattr(n, "className", "") or "")
+                    for n in nodes
+                ))
+                host = next(n for n in nodes if "gli-fields" in (getattr(n, "className", "") or ""))
+                self.assertEqual(host.__dict__["data-override-warning"], STRINGS[lang]["gli_override_missing_warning"])
+
+    def test_grade_rule_boundary_precision(self):
+        from dashboard.components import _grade_rule_text
+
+        for lang in ("vi", "en"):
+            text_c = _grade_rule_text("C", 2, 2, 0.1504, 40, 4.0, lang)
+            self.assertIn("0.1504", text_c)
+            self.assertIn("0.150 < Δ", text_c)
+            text_d = _grade_rule_text("D", 2, 2, 0.2004, 40, 4.0, lang)
+            self.assertIn("0.2004", text_d)
+            self.assertIn("0.200 < Δ", text_d)
+            text_e = _grade_rule_text("E", 2, 2, 0.2504, 40, 4.0, lang)
+            self.assertIn("0.2504", text_e)
+            self.assertIn("0.250", text_e)
+            text_b = _grade_rule_text("B", 2, 2, 0.150, 40, 4.0, lang)
+            self.assertIn("0.150 L", text_b)
+
+    def test_grade_rule_boundary_diff_never_rounds_to_its_limit(self):
+        from dashboard.components import (
+            _fmt_boundary_diff,
+            _grade_rule_text,
+            _grade_thresholds,
+        )
+
+        cases = [
+            ("C", 0.1500004, 45, 3.0, 0.150),
+            ("C", 0.10041, 6, 1.0, 0.100),
+            ("D", 0.2000002, 45, 3.0, 0.200),
+            ("E", 0.2500003, 45, 3.0, 0.250),
+        ]
+        for lang in ("vi", "en"):
+            for grade, diff, age, value, limit in cases:
+                with self.subTest(lang=lang, grade=grade, diff=diff):
+                    diff_txt = _fmt_boundary_diff(diff, _grade_thresholds(age, value), lang)
+                    self.assertNotEqual(diff_txt, f"{limit:.3f}")
+                    self.assertNotEqual(float(diff_txt), limit)
+                    text = _grade_rule_text(grade, 3, 3, diff, age, value, lang)
+                    self.assertIn(f"\u0394 {diff_txt} L", text)
+
+    def test_partial_missing_reference_banner(self):
+        from dashboard.gli_panel import build_gli_panel
+
+        report = self.by_id["BN001"][1]
+        partial_phases = {
+            "pre": {
+                "pattern": "normal",
+                "severity": None,
+                "caution": False,
+                "rows": {
+                    "fev1": {"measured": 3.0, "predicted": 3.2, "lln": 2.5, "z": -0.4, "percent": 93.8, "below": False},
+                    "fvc": {"measured": 4.0, "predicted": 4.1, "lln": 3.3, "z": -0.2, "percent": 97.6, "below": False},
+                    "fev1_fvc": {"measured": 0.75, "predicted": 0.78, "lln": 0.68, "z": -0.5, "percent": 96.2, "below": False},
+                    "svc": {"measured": 4.1, "issue": "reference_missing"},
+                },
+            }
+        }
+        for lang in ("vi", "en"):
+            with self.subTest(lang=lang):
+                panel = build_gli_panel(report, partial_phases, "batch:0", lang)
+                banner = next(
+                    n for n in _iter_components(panel)
+                    if "gli-ref-missing-banner" in (getattr(n, "className", "") or "")
+                )
+                txt = _collect_text(banner)
+                self.assertIn("SVC", txt)
+                self.assertNotIn("pyspiro", txt.lower())
+
+    def test_doctor_panel_shows_phase_qc_verdict_grades_and_rule(self):
+        report = self.by_id["BN006"][1]
+        phases = {
+            phase: {"pattern": "normal", "severity": None, "caution": phase == "pre", "rows": {}}
+            for phase in report["phases"]
+        }
+        for lang in ("vi", "en"):
+            with self.subTest(lang=lang):
+                panel = _doctor_panel(phases, "batch:0", lang, report=report)
+                nodes = list(_iter_components(panel))
+                qc_blocks = [n for n in nodes if "gli-phase-qc-block" in (getattr(n, "className", "") or "")]
+                self.assertEqual(len(qc_blocks), 2)
+                joined = _collect_text(panel)
+                self.assertIn("FEV1 E", joined)
+                self.assertIn("FVC B", joined)
+                self.assertIn("Grade E", joined)
+                self.assertIn("Grade A", joined)
+
+    def test_text_tokens_and_runtime_dimmed_palette_contrast(self):
+        from dashboard.theme import DIMMED_OPACITY, POST_TRIAL_COLORS, PRE_TRIAL_COLORS
+
+        def rgb(hex_color):
+            h = hex_color.lstrip("#")
+            return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+        def to_lin(c):
+            v = c / 255.0
+            return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+        def lum(channels):
+            r, g, b = (to_lin(c) for c in channels)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        def contrast(fg, bg="#ffffff", opacity=1.0):
+            fr, fg_c, fb = rgb(fg)
+            br, bg_c, bb = rgb(bg)
+            blended = (
+                round(fr * opacity + br * (1 - opacity)),
+                round(fg_c * opacity + bg_c * (1 - opacity)),
+                round(fb * opacity + bb * (1 - opacity)),
+            )
+            l1, l2 = lum(blended), lum((br, bg_c, bb))
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+        style_css = (ROOT / "dashboard" / "assets" / "style.css").read_text(encoding="utf-8")
+        tokens = dict(re.findall(r"(--[a-zA-Z0-9-]+):\s*(#[0-9a-fA-F]{6});", style_css))
+        for fg_key in ("--ink", "--ink-soft", "--ink-body", "--muted", "--muted-canvas"):
+            for bg_key in ("--card", "--surface-alt", "--canvas"):
+                with self.subTest(fg=fg_key, bg=bg_key):
+                    self.assertGreaterEqual(contrast(tokens[fg_key], tokens[bg_key]), 4.5)
+        for color in list(PRE_TRIAL_COLORS) + list(POST_TRIAL_COLORS):
+            with self.subTest(chart_color=color, opacity=DIMMED_OPACITY):
+                self.assertGreaterEqual(contrast(color, "#ffffff", DIMMED_OPACITY), 3.0)
+
+        report = self.by_id["BN001"][1]
+        vis = [t["trial_index"] for t in report["trials"]]
+        fig = build_figure(report, "flow-volume", vis, None, 0.0, selected_trial=vis[0])
+        line_traces = [tr for tr in fig.data if tr.mode == "lines"]
+        dimmed = [tr for tr in line_traces if tr.name != report["trials"][0]["display_name"]]
+        self.assertTrue(dimmed)
+        for tr in dimmed:
+            self.assertEqual(tr.opacity, DIMMED_OPACITY)
+            self.assertEqual(tr.line.width, 1.1)
+
+    def test_render_enables_html_legend_with_markers_and_no_annotation_overlap(self):
+        report = self.by_id["BN001"][1]
+        rendered = callbacks.render(0, "all", None, None, 0.0, [report])
+        fv_fig, vt_fig = rendered[0], rendered[1]
+        self.assertIs(fv_fig.layout.showlegend, False)
+        self.assertIs(vt_fig.layout.showlegend, False)
+        for legend in (rendered[13], rendered[14]):
+            self.assertTrue(legend)
+            self.assertTrue(any(
+                "gli-legend-marker" in (getattr(c, "className", "") or "")
+                for c in _iter_components(legend)
+            ))
+        mock_gli = {"pre": {"rows": {"fvc": {"lln": 3.0, "predicted": 3.8}}}}
+        fv_mock = build_figure(report, "flow-volume", [report["trials"][0]["trial_index"]], None, 0.0, lang="en", gli=mock_gli, ref_visible=True, ref_phase="pre")
+        anns = {ann.text: ann for ann in fv_mock.layout.annotations if ann.text in ("LLN", "Pred")}
+        self.assertEqual(anns["LLN"].xanchor, "right")
+        self.assertEqual(anns["Pred"].xanchor, "left")
 
 
 if __name__ == "__main__":
